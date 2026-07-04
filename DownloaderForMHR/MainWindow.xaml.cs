@@ -1,4 +1,8 @@
-﻿using System.Collections.ObjectModel;
+﻿using Downloader;
+using HtmlAgilityPack;
+using HtmlAgilityPack.CssSelectors.NetCore;
+using Newtonsoft.Json;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -12,10 +16,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using Downloader;
-using HtmlAgilityPack;
-using HtmlAgilityPack.CssSelectors.NetCore;
-using Newtonsoft.Json;
 
 namespace DownloaderForMHR
 {
@@ -41,7 +41,11 @@ namespace DownloaderForMHR
             public List<WebSite> WebSites { get; set; }
             public int ThreadNum { get; set; }
             public bool UseProxy { get; set; }
+            public int ProxyIndexSelected { get; set; }
+            public List<string>? Proxies = null;
+            [JsonIgnore]
             public string ProxyHost = PROXY_HOST_DEFAULT;
+            [JsonIgnore]
             public int ProxyPort = PROXY_PORT_DEFAULT;
 
             public List<string>? UserAgents = null;
@@ -506,7 +510,6 @@ namespace DownloaderForMHR
         //20220605
         private static string DOWNLOAD_PATH = APP_PATH + @"\下载";
         private readonly int DEFAULT_THREAD_NUM = 3;
-        private readonly List<int> threadNums = new List<int>() { 1, 2, 3, 6, 9 };
         private AtomicBoolean abFetchDownloadUrl = new AtomicBoolean(false);
         private AtomicBoolean abStartDownload = new AtomicBoolean(false);
         private AtomicBoolean abMergeTSFiles = new AtomicBoolean(false);
@@ -558,10 +561,12 @@ namespace DownloaderForMHR
             //1.
             LvDownloadItem.ItemsSource = downloadItemList;
             //2.
-            threadNums.ForEach(num => cmbThreadNum.Items.Add(num));
+            for (int i = 1; i <= 10; i++)
+            {
+                cmbThreadNum.Items.Add(i);
+            }
             //3.
             btnTest.Visibility = test ? Visibility.Visible : Visibility.Collapsed;
-
         }
 
         private string getApplicationVersion()
@@ -598,16 +603,8 @@ namespace DownloaderForMHR
                 //1.初始化站点列表
                 webSiteParseList.WebSites.ForEach(webSite => cmbWebSite.Items.Add(webSite.WebSiteName));
                 //2.初始化线程数量
-                InitThreadNumCombox(webSiteParseList.ThreadNum);
-                ckbUseProxy.IsChecked = webSiteParseList.UseProxy;
-                InitProxy(webSiteParseList);
-                tbProxy.Text = $"{webSiteParseList.ProxyHost}:{webSiteParseList.ProxyPort}";
-                //
-                if (webSiteParseList.UserAgents != null && webSiteParseList.UserAgents.Count > 0)
-                {
-                    userAgent = webSiteParseList.UserAgents[new Random().Next(webSiteParseList.UserAgents.Count)];
-                }
-                Log($"App UserAgent = {userAgent}");
+                InitProxy();
+                InitOthers();
                 //3.【重要】最后设定SelectedIndex，因为会引起 cmbWebSiteNames_SelectionChanged 一些列变动，包括SaveMainJson()
                 cmbWebSite.SelectedIndex = webSiteParseList.CurrentWebSiteIndex;
             }
@@ -632,6 +629,20 @@ namespace DownloaderForMHR
                 string jsonText = File.ReadAllText(SETTINGS_JSON_FILE);
                 WebSiteParseList? list = JsonConvert.DeserializeObject<WebSiteParseList>(jsonText);//, settings);
                 AdjustIndex(list, true);
+                //
+                if (list == null || list.Proxies == null || list.Proxies.Count == 0) return null;
+                int removed = list.Proxies.RemoveAll(item => !Regex.IsMatch(item, "(\\d+.){3}\\d+:\\d{4,5}"));
+                if (list.Proxies.Count == 0)
+                {
+                    list.ProxyIndexSelected = -1;
+                    SaveSettings(list);
+                    return null;
+                }
+                if (removed > 0 || list.ProxyIndexSelected <= 0 || list.ProxyIndexSelected > list.Proxies.Count)
+                {
+                    list.ProxyIndexSelected = 1;
+                    SaveSettings(list);
+                }
                 Log("ParseMainJson OK...");
                 return list;
             }
@@ -677,36 +688,56 @@ namespace DownloaderForMHR
             }
         }
 
-        private void InitProxy(WebSiteParseList webSite)
+        private void InitProxy()
         {
+            if (webSiteParseList == null || webSiteParseList.Proxies == null) return;
             //1.
-            proxyState.UseProxy = webSite.UseProxy;
-            proxyState.IsProxyChanged = false;
-            proxyState.ProxyHost = webSite.ProxyHost;
-            proxyState.ProxyPort = webSite.ProxyPort;
+            ckbUseProxy.IsChecked = webSiteParseList.UseProxy;
+            SpProxy.Background = webSiteParseList.UseProxy ? null : Brushes.Red;
+            ckbUseProxy.Foreground = webSiteParseList.UseProxy ? Brushes.Black : Brushes.White;
             //2.
-            string errInfo = "";
-            if (!IsProxyHostValid(webSite.ProxyHost))
+            foreach (var item in webSiteParseList.Proxies)
             {
-                errInfo += "主机";
+                CmbProxy.Items.Add(item);
             }
+            CmbProxy.SelectedIndex = webSiteParseList.ProxyIndexSelected - 1;
+            //3.
+            ParseProxy(webSiteParseList.Proxies[webSiteParseList.ProxyIndexSelected - 1], out string proxyHost, out int proxyPort);
+            webSiteParseList.ProxyHost = proxyHost;
+            webSiteParseList.ProxyPort = proxyPort; 
+            //4.
+            proxyState.UseProxy = webSiteParseList.UseProxy;
+            proxyState.IsProxyChanged = false;
+            proxyState.ProxyHost = webSiteParseList.ProxyHost;
+            proxyState.ProxyPort = webSiteParseList.ProxyPort;
+        }
 
-            if (!IsProxyPortValid(webSite.ProxyPort))
+        private void InitOthers()
+        {
+            if (webSiteParseList == null) return;
+            //1.
+            var threadIndex = cmbThreadNum.Items.IndexOf(webSiteParseList.ThreadNum);
+            if (threadIndex == -1)
             {
-                if (string.IsNullOrEmpty(errInfo))
-                    errInfo += "端口";
-                else
-                    errInfo += "和端口";
+                cmbThreadNum.SelectedIndex = 2;//num = 3
+                SaveSettings(webSiteParseList);
             }
-            if (string.IsNullOrEmpty(errInfo)) return;
-            MessageBoxError("代理的" + errInfo + "设置错误！请修改。");
+            else
+                cmbThreadNum.SelectedIndex = threadIndex;
+            //2
+            if (webSiteParseList.UserAgents != null && webSiteParseList.UserAgents.Count > 0)
+            {
+                userAgent = webSiteParseList.UserAgents[new Random().Next(webSiteParseList.UserAgents.Count)];
+            }
+            //3
+            btnStopDownload.IsEnabled = false;
+            Log($"App UserAgent = {userAgent}");
         }
 
         private async Task<List<SiteSection>> ParseMHRadio(string url)
         {
             List<SiteSection> siteSections = new List<SiteSection>();
 
-            if (!ValidateProxy()) return siteSections;
             try
             {
                 var doc = await FetchHtmlDocumentAsync(url);
@@ -748,7 +779,6 @@ namespace DownloaderForMHR
 
         private async Task<int> ParsePageValueUpperLimitForMHR(string url)
         {
-            if (!ValidateProxy()) return 1;
             try
             {
                 var doc = await FetchHtmlDocumentAsync(url);
@@ -771,7 +801,6 @@ namespace DownloaderForMHR
         }
         private async Task<List<SiteSection>?> ParseSiteSectionsForMHRInSOH(string url)
         {
-            if (!ValidateProxy()) return null;
             try
             {
                 var doc = await FetchHtmlDocumentAsync(url);
@@ -829,34 +858,42 @@ namespace DownloaderForMHR
         #region
         private void Window_Closed(object sender, EventArgs e)
         {
-            CheckProxyStateOnCloseApp();
-            SaveMainJson();
+            SaveSettings(webSiteParseList);
+            SaveDownloadHistory();
         }
 
         /// <summary>
         /// 代理的保存，为上一次正确运行的代理状态参数
         /// </summary>
-        private void SaveMainJson()
+        /// 
+        private void SaveSettings(WebSiteParseList? webSiteParseList)
         {
-            //注意2个index要加 1
             try
             {
-                //1.
                 if (webSiteParseList == null) return;
                 AdjustIndex(webSiteParseList, false);
-                webSiteParseList.ThreadNum = threadNums[cmbThreadNum.SelectedIndex];
-                webSiteParseList.UseProxy = (bool)(ckbUseProxy.IsChecked ?? false);
                 string json = JsonConvert.SerializeObject(webSiteParseList, Formatting.Indented);
                 File.WriteAllText(SETTINGS_JSON_FILE, json);
                 //20220609 保存完成后修改回来,当然也可以用序列和反序列化一个新的实体webSiteParseList，而不改当前的
                 //WebSiteParseList newWebSiteParseList = JsonConvert.DeserializeObject<WebSiteParseList>(JsonConvert.SerializeObject(webSiteParseList));
                 AdjustIndex(webSiteParseList, true);
-                //2.
+            }
+            catch (Exception e1)
+            {
+                Log($"[E]SaveSettings: {e1.Message}");
+            }
+        }
+
+        private void SaveDownloadHistory()
+        {
+            try
+            {
                 //2.1 检查是否需要保存
                 if (currentWebSite == null) return;
                 if (cmbSiteSection.SelectedItem == null || cmbSiteCategory.SelectedItem == null) return;
                 List<DownloadPackage> downloadPackages = PrepareDownloadPackageData();
                 WebSiteDownloadHistory? webSiteHistory;
+                string json = "";
                 if (downloadPackages.Count == 0)
                 {
                     if (downloadHistory == null) return;
@@ -905,10 +942,10 @@ namespace DownloaderForMHR
             }
             catch (Exception e1)
             {
-                Log(e1.Message);
+                Log($"[E]SaveDownloadHistory: {e1.Message}");
             }
         }
-
+        
         private List<DownloadPackage> PrepareDownloadPackageData()//20240225 修改
         {
             var empty = new List<DownloadPackage>();
@@ -992,7 +1029,8 @@ namespace DownloaderForMHR
         {
             //1.备份 DownloadPackages，在未修改2中数据及其系列数据变动前保存一次
             //if (cmbSiteSection.Items.Count > 0)//简单判断下是否初始状态，TODO 剔除板块下面栏目为空的，但是不需要考虑这个问题，不会出现
-            SaveMainJson();
+            SaveSettings(webSiteParseList);
+            SaveDownloadHistory();
             //2.清零
             downloadItemList.Clear();
             cmbSiteSection.Items.Clear();
@@ -1323,6 +1361,20 @@ namespace DownloaderForMHR
             return result;
         }
 
+        private void ParseProxy(string proxy, out string proxyHost, out int proxyPort)
+        {
+            var groups = Regex.Match(proxy, "((\\d+.){3}\\d+):(\\d{4,5})").Groups;
+            if (groups.Count == 4)
+            {
+                proxyHost = groups[1].Value;
+                proxyPort = Int32.Parse(groups[3].Value);
+            }
+            else
+            {
+                proxyHost = "";
+                proxyPort = 0;
+            }
+        }
         public void Log(string msg)
         {
             //Console.WriteLine(msg);
@@ -1364,8 +1416,8 @@ namespace DownloaderForMHR
          * [20251014]2 修改 
          **/
         private string GetRelativePath(string fullFileName)
-        {          
-            string r = fullFileName.Replace(DOWNLOAD_PATH, "");            
+        {
+            string r = fullFileName.Replace(DOWNLOAD_PATH, "");
             if (r.StartsWith('\\')) r = r.Substring(1);
             return r;
         }
@@ -1380,7 +1432,6 @@ namespace DownloaderForMHR
             //1.检查网站的支持情况
             if (!IsWebSiteSupported()) return;
             //2.检查网络状态
-            if (!ValidateProxy()) return;
             //3.检查要解析的连接或文件
             string url = tbTaskTarget.Text.Trim();
             if (!CheckTbWebUrl(url)) return;
@@ -1716,93 +1767,6 @@ namespace DownloaderForMHR
             }
         }
 
-        private bool ValidateProxy()
-        {
-            bool useProxy = (bool)(ckbUseProxy.IsChecked ?? false);
-            if (webSiteParseList != null)
-                webSiteParseList.UseProxy = useProxy;
-            proxyState.UseProxy = useProxy;
-            if (!useProxy) return true;
-
-            return ValidateTextBoxProxy();
-        }
-
-        private (string host, string port) ParseTbProxy()
-        {
-            string proxy = tbProxy.Text.Trim();
-            var para = proxy.Split(':');
-            if (para.Length != 2)
-            {
-                return ("", "");
-            }
-            return (para[0], para[1]);
-        }
-
-        private bool ValidateTextBoxProxy()
-        {
-            if (webSiteParseList == null) return false;
-
-            var (sHost, sPort) = ParseTbProxy();
-            if (!IsProxyHostValid(sHost))
-            {
-                MessageBoxError("代理的主机设置错误！");
-                return false;
-            }
-            if (!IsProxyPortValid(sPort))
-            {
-                MessageBoxError("代理的端口设置错误！");
-                return false;
-            }
-
-            int proxyPort = Int32.Parse(sPort);
-
-            proxyState.IsProxyChanged = webSiteParseList.ProxyHost != sHost || webSiteParseList.ProxyPort != proxyPort;
-            proxyState.ProxyHost = sHost;
-            proxyState.ProxyPort = proxyPort;
-            webSiteParseList.ProxyHost = sHost;
-            webSiteParseList.ProxyPort = proxyPort;
-            if (proxyState.IsProxyChanged)
-            {
-                SaveMainJson();
-            }
-            Log($"ValidateTextBoxProxy: useProxy = {proxyState.UseProxy}, isProxyChanged = {proxyState.IsProxyChanged}, host = {proxyState.ProxyHost}, port = {proxyState.ProxyPort}");
-            return true;
-        }
-
-        private void CheckProxyStateOnCloseApp()
-        {
-            if (webSiteParseList == null) return;
-            webSiteParseList.UseProxy = (bool)(ckbUseProxy.IsChecked ?? false);
-
-            var (sHost, sPort) = ParseTbProxy();
-            if (!IsProxyHostValid(sHost) || !IsProxyPortValid(sPort))
-            {
-                MessageBoxError("代理设置错误！不会保存最新的代理设置。");
-                return;
-            }
-            int proxyPort = Int32.Parse(sPort);
-            webSiteParseList.ProxyHost = sHost;
-            webSiteParseList.ProxyPort = proxyPort;
-        }
-
-        private bool IsProxyHostValid(string host)
-        {
-            return !string.IsNullOrEmpty(host) && Regex.IsMatch(host, @"^([\w-]+\.)+[\w-]+(/[\w-./?%&=]*)?$");
-        }
-
-        private bool IsProxyPortValid(string portString)
-        {
-            if (string.IsNullOrEmpty(portString)) return false;
-            if (!Regex.IsMatch(portString, @"\d+")) return false;
-            int port = Int32.Parse(portString);
-            return port >= 1024 && port <= 65535;
-        }
-
-        private bool IsProxyPortValid(int port)
-        {
-            return port >= 1024 && port <= 65535;
-        }
-
         private void FetchDownloadLink(List<DownloadItem> list)
         {
             int threadNum = Int32.Parse(cmbThreadNum.Text);
@@ -1914,12 +1878,11 @@ namespace DownloaderForMHR
         /////////////////////////////////////////////////////
         ///7.下载 20220605
         #region   
-        private void DownloadAll()
+        private async Task DownloadAll()
         {
             //0.
             errors.Clear();
             //1.检查网络状态
-            if (!ValidateProxy()) return;
             //2.检查当前完成状态
             var list = CheckFileDownloadState();
             //2.1 [1]获取完成，不需要从新获取
@@ -1935,33 +1898,32 @@ namespace DownloaderForMHR
             countCompleted = 0;
             CtrolWidgetsOnTask(AppTask.TASK_DOWNLOAD, true);
             //4.2 [2]继续完成未完成的，包括全新或从新下载
-            int threadNum = threadNums[cmbThreadNum.SelectedIndex];
             downloadList.Clear();
             downloadList.AddRange(list);
+            //
+            ParallelOptions parallelOptions = new()
+            {
+                MaxDegreeOfParallelism = webSiteParseList?.ThreadNum ?? DEFAULT_THREAD_NUM
+            };
+            //var resultBag = new ConcurrentBag<DownloadService>();
+            cancellationToken = new CancellationTokenSource();
+
+
             List<KeyValuePair<int, DownloadItem>> downloadPairs = new List<KeyValuePair<int, DownloadItem>>();
             try
             {
-                currentTaskId = threadNum - 1;
-                int realNum = Math.Min(threadNum, downloadList.Count);
-                for (int i = 0; i < realNum; i++)
+                await Parallel.ForEachAsync(downloadList, parallelOptions, async (item, cancellationToken) =>
                 {
-                    downloadPairs.Add(new KeyValuePair<int, DownloadItem>(i, downloadList[i]));
-                }
-                ParallelAction(downloadPairs);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var result = await DownloadFile(downloadList.IndexOf(item), item)/*.ConfigureAwait(false)*/;
+                    //resultBag.Add(result);
+                });
             }
             catch (Exception e1)
             {
                 Log("Error: " + e1.Message);
                 CtrolWidgetsOnTask(AppTask.TASK_DOWNLOAD, false, e1.Message);
             }
-        }
-
-        private void ParallelAction(List<KeyValuePair<int, DownloadItem>> downloadPairs)
-        {
-            Parallel.For(0, downloadPairs.Count, async index =>
-            {
-                await DownloadFile(downloadPairs[index]).ConfigureAwait(false);
-            });
         }
 
         private DownloadConfiguration CreateDownloadConfiguration()
@@ -2031,20 +1993,19 @@ namespace DownloaderForMHR
             };
         }
 
-        private async Task<DownloadService> DownloadFile(KeyValuePair<int, DownloadItem> downloadPair)
+        private async Task<DownloadService> DownloadFile(int taskId, DownloadItem downloadItem)
         {
-            DownloadItem downloadItem = downloadPair.Value;
             DownloadService? downloadService = downloadItem.downloadService;
             if (downloadService != null && downloadService.Package.SaveProgress >= 0)
             {
-                Log($"DownloadFile 继续下载 {downloadService.TaskId} -> {downloadPair.Key} : {downloadItem.fileName}...");
-                downloadService.TaskId = downloadPair.Key;
+                Log($"DownloadFile 继续下载 {downloadService.TaskId} -> {taskId} : {downloadItem.fileName}...");
+                downloadService.TaskId = taskId;
                 await downloadService.DownloadFileTaskAsync(downloadService.Package);
                 return downloadService;
             }
 
-            Log($"DownloadFile 开启新下载 {downloadPair.Key} : {downloadItem.fileName}...");
-            downloadService = CreateDownloadService(downloadPair.Key, null);
+            Log($"DownloadFile 开启新下载 {taskId} : {downloadItem.fileName}...");
+            downloadService = CreateDownloadService(taskId, null);
             downloadItem.downloadService = downloadService;//TEST
 
             if (string.IsNullOrWhiteSpace(downloadItem.fullFileName))
@@ -2126,48 +2087,13 @@ namespace DownloaderForMHR
             }
             if (countCompleted == totalDownloadNum)
             {
+                Log("下载完成");
                 CtrolWidgetsOnTask(AppTask.TASK_DOWNLOAD, false, string.Join("\r\n", errors));
                 return;
             }
-            //2.完成一个，开始下一个，因此，在开始的 ParallelAction 确定好数量后就会一直延续。
-            if (!abStartDownload.Get())
-            {
-                CtrolWidgetsOnTask(AppTask.TASK_DOWNLOAD, false);
-                return;
-            }
-            List<KeyValuePair<int, DownloadItem>>? downloadPairs = TakeOneTask();
-            if (downloadPairs == null)
-            {
-                //没有下载任务可以执行，且所有的下载都成功
-                if (downloadItemList.ToList().All(item1 => item1.downloadResult == true))
-                {
-                    CtrolWidgetsOnTask(AppTask.TASK_DOWNLOAD, false);
-                }
-                return;
-            }
-            Log($"OnDownloadFileCompleted >>> 开始新的下载： {downloadPairs[0].Key} - {downloadPairs[0].Value.fileName}！");
-            ParallelAction(downloadPairs);
+
         }
 
-        private List<KeyValuePair<int, DownloadItem>>? TakeOneTask()
-        {
-            lock (obj)
-            {
-                currentTaskId++;
-                if (currentTaskId > downloadList.Count - 1)
-                {
-                    Log(">>> 没有更多需要下载的了...");
-                    return null;
-                }
-
-                Log($"OnDownloadFileCompleted >>> 新的下载 index = {currentTaskId}！");
-                List<KeyValuePair<int, DownloadItem>> downloadPairs = new List<KeyValuePair<int, DownloadItem>>();
-                DownloadItem newItem = downloadList.ElementAt(currentTaskId);
-                downloadPairs.Add(new KeyValuePair<int, DownloadItem>(currentTaskId, newItem));
-
-                return downloadPairs;
-            }
-        }
 
         private void OnChunkDownloadProgressChanged(object? sender, Downloader.DownloadProgressChangedEventArgs e)
         {
@@ -2262,12 +2188,6 @@ namespace DownloaderForMHR
             if (selector.ParseQuality && string.IsNullOrWhiteSpace(selector.SelectorForQuality))
                 return false;
             return true;
-        }
-        private void InitThreadNumCombox(int threadNum)
-        {
-            int pos = threadNums.IndexOf(threadNum);
-            int posDefault = threadNums.IndexOf(DEFAULT_THREAD_NUM);
-            cmbThreadNum.SelectedIndex = pos == -1 ? posDefault : pos;
         }
 
         private void AdjustIndex(WebSiteParseList? webSiteParseList, bool forParse)
@@ -2408,10 +2328,10 @@ namespace DownloaderForMHR
 
                 btnFetchDownloadLinks.IsEnabled = isEnabled;
                 btnStartDownload.IsEnabled = isEnabled;
-                btnStopDownload.IsEnabled = task == AppTask.TASK_DOWNLOAD ? true : isEnabled;
+                btnStopDownload.IsEnabled = task == AppTask.TASK_DOWNLOAD ? !isEnabled : false;
 
                 ckbUseProxy.IsEnabled = isEnabled;
-                tbProxy.IsEnabled = isEnabled;
+                CmbProxy.IsEnabled = isEnabled;
                 cmbThreadNum.IsEnabled = isEnabled;
             });
         }
@@ -2425,10 +2345,10 @@ namespace DownloaderForMHR
 
             btnFetchDownloadLinks.IsEnabled = isEnabled;
             btnStartDownload.IsEnabled = isEnabled;
-            btnStopDownload.IsEnabled = isEnabled;
+            btnStopDownload.IsEnabled = !isEnabled;
 
             ckbUseProxy.IsEnabled = isEnabled;
-            tbProxy.IsEnabled = isEnabled;
+            CmbProxy.IsEnabled = isEnabled;
             cmbThreadNum.IsEnabled = isEnabled;
         }
 
@@ -2670,10 +2590,28 @@ namespace DownloaderForMHR
             chkbSelectAll.IsChecked = listSelectedIndex.Count == downloadItemList.Count;
         }
 
+        private void CmbProxy_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (webSiteParseList == null) return;
+            string proxy = CmbProxy.SelectedItem?.ToString() ?? "";
+            if (string.IsNullOrEmpty(proxy)) return;
+
+            ParseProxy(proxy, out string proxyHost, out int proxyPort);
+            webSiteParseList.ProxyIndexSelected = CmbProxy.SelectedIndex + 1;
+            webSiteParseList.ProxyHost = proxyHost;
+            webSiteParseList.ProxyPort = proxyPort;
+            SaveSettings(webSiteParseList);
+
+            proxyState.IsProxyChanged = true;
+            proxyState.ProxyHost = proxyHost;
+            proxyState.ProxyPort = proxyPort;
+        }
+
         private void cmbThreadNum_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (webSiteParseList == null) return;
-            webSiteParseList.ThreadNum = threadNums[cmbThreadNum.SelectedIndex];
+            webSiteParseList.ThreadNum = (int)(cmbThreadNum.SelectedItem);
+            SaveSettings(webSiteParseList); 
         }
 
         private void btnLvItemPause_Click(object sender, RoutedEventArgs e)
@@ -2685,14 +2623,18 @@ namespace DownloaderForMHR
 
         private void ckbUseProxy_Click(object sender, RoutedEventArgs e)
         {
+            if (webSiteParseList == null) return;
             bool isChecked = ckbUseProxy.IsChecked ?? false;
-            bdProxySelection.BorderBrush = isChecked ? null : Brushes.Red;
+            webSiteParseList.UseProxy = isChecked;
+            SaveSettings(webSiteParseList) ;
+            SpProxy.Background = isChecked ? null : Brushes.Red;
+            ckbUseProxy.Foreground = isChecked ? Brushes.Black : Brushes.White;
         }
 
         private async void myWindows_KeyDown(object sender, KeyEventArgs e)
         {
             Log($"{e.Key} pressed!");
-            if(e.Key != Key.F5) return;
+            if (e.Key != Key.F5) return;
 
             if (currentWebSite == null) return;
             if (currentWebSite.SiteSections == null || currentWebSite.SiteSections.Count == 0 ||
@@ -2709,7 +2651,7 @@ namespace DownloaderForMHR
         #region
         private void btnFetchDownloadLinks_Click(object sender, RoutedEventArgs e)
         {
-            if (downloadItemList.Count > 0 && downloadItemList.Any(item => item.downloadService != null))
+            if (downloadItemList.Count > 0 && downloadItemList.Any(item => !item.downloadResult))//[20260703]item.downloadService != null
             {
                 if (MessageBoxQuestion("下载列表不为空且有尚未完成的下载任务，若继续，则会取消未完成的下载任务并清空下载列表。继续，请按确认按钮；取消，请按取消按钮。"))
                 {
@@ -2724,14 +2666,14 @@ namespace DownloaderForMHR
             FecthDownloadUrls();
         }
 
-        private void btnStartDownload_Click(object sender, RoutedEventArgs e)
+        private async void btnStartDownload_Click(object sender, RoutedEventArgs e)
         {
             if (currentWebSite == null)
             {
                 MessageBoxError("[E0]: 参数出错！");
                 return;
             }
-            DownloadAll();
+            await DownloadAll();
         }
 
         private void btnStopDownload_Click(object sender, RoutedEventArgs e)
@@ -2742,14 +2684,15 @@ namespace DownloaderForMHR
                 return;
             }
 
-            abStartDownload.Set(false);
-            ShowTaskInfoOnUI("下载任务被取消");
-            EnableWidgesOnUI(AppTask.TASK_DOWNLOAD, true);
+            cancellationToken.Cancel();
             downloadItemList.ToList().ForEach(item =>
             {
                 //if(item.downloadService != null && !item.downloadResult )
                 item.downloadService?.CancelAsync();
             });
+            abStartDownload.Set(false);
+            ShowTaskInfoOnUI("下载任务被取消");
+            EnableWidgesOnUI(AppTask.TASK_DOWNLOAD, true);
         }
 
         private void btnOpenDownloadPath_Click(object sender, RoutedEventArgs e)
@@ -2767,7 +2710,7 @@ namespace DownloaderForMHR
                 return;
             }
             //2.检查是否所有下载都完成
-            if (downloadItemList.Count > 0 && downloadItemList.Any(item => item.downloadService != null))
+            if (downloadItemList.Count > 0 && downloadItemList.Any(item => !item.downloadResult))//[20260703]item.downloadService != null
             {
                 MessageBoxInformation("下载列表不为空且有尚未完成的下载任务！");
                 return;
