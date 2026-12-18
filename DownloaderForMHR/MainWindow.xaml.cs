@@ -43,6 +43,7 @@ namespace DownloaderForMHR
             public bool UseProxy { get; set; }
             public int ProxyIndexSelected { get; set; }
             public List<string>? Proxies = null;
+            public string LastUrlVisited { get; set; }
             [JsonIgnore]
             public string ProxyHost = PROXY_HOST_DEFAULT;
             [JsonIgnore]
@@ -68,50 +69,16 @@ namespace DownloaderForMHR
             [Newtonsoft.Json.JsonIgnore]
             public string WebSiteUrlScheme { get; set; }
             public string ParseUrlModel { get; set; }
-            public ParseSelector ParseSelector { get; set; }
             public List<SiteSection> SiteSections { get; set; }
-            public WebSite(string WebSiteName, string WebSiteUrl, string parseUrlModel,
-                ParseSelector parseSelector, List<SiteSection> siteSections)
+            public WebSite(string WebSiteName, string WebSiteUrl, string parseUrlModel, List<SiteSection> siteSections)
             {
                 this.WebSiteName = WebSiteName;
                 this.WebSiteUrl = WebSiteUrl;
                 int pos = WebSiteUrl.IndexOf("//");
                 this.WebSiteUrlScheme = pos == -1 ? "" : WebSiteUrl.Substring(0, pos);
                 this.ParseUrlModel = parseUrlModel;
-                this.ParseSelector = parseSelector;
                 this.SiteSections = siteSections;
             }
-        }
-
-        [Serializable()]
-        class ParseSelector
-        {
-            public string SelectorName { get; set; }
-            public bool ParseByTwoSteps { get; set; }//20220608 仅仅用于检查 SelectorForUrl2 的有效性
-            public bool ParseQuality { get; set; }
-            public string SelectorForTitle { get; set; }
-            public string SelectorForUrl1 { get; set; }//第一次解析
-            public string SelectorForUrl2 { get; set; }//第二次解析，两步解析的第二步使用；一步解析用
-            public string SelectorForQuality { get; set; }
-            public string FileNameKeywordInclude { get; set; }
-            public string FileNameKeywordExclude { get; set; }
-            public string FileExtension { get; set; }
-            public ParseSelector(string SelectorName, bool ParseByTwoSteps, bool ParseQuality,
-                string SelectorForTitle, string SelectorForUrl1, string SelectorForUrl2, string SelectorForQuality,
-                string FileNameKeywordInclude, string FileNameKeywordExclude, string FileExtension)
-            {
-                this.SelectorName = SelectorName;
-                this.ParseByTwoSteps = ParseByTwoSteps;
-                this.ParseQuality = ParseQuality;
-                this.SelectorForTitle = SelectorForTitle;
-                this.SelectorForUrl1 = SelectorForUrl1;
-                this.SelectorForUrl2 = SelectorForUrl2;
-                this.SelectorForQuality = SelectorForQuality;
-                this.FileNameKeywordInclude = FileNameKeywordInclude;
-                this.FileNameKeywordExclude = FileNameKeywordExclude;
-                this.FileExtension = FileExtension;
-            }
-
         }
 
         [Serializable()]
@@ -135,16 +102,18 @@ namespace DownloaderForMHR
             public int LowerLimit { get; set; }
             public int UpperLimit { get; set; }
             public List<int> LimitRange { get; set; }
+            public List<string> ProgramUrls { get; set; }
             public long TimeStamp { get; set; }
 
             public SiteCategory(string categoryName, string categoryId,
-                int lowerLimit = 1, int upperLimit = 1, List<int>? limitRange = null, long timeStamp = 0)
+                int lowerLimit = 1, int upperLimit = 1, List<int>? limitRange = null, List<string>? programUrls = null, long timeStamp = 0)
             {
                 this.CategoryName = categoryName;
                 this.CategoryId = categoryId;
                 LowerLimit = lowerLimit;
                 UpperLimit = upperLimit;
                 LimitRange = limitRange ?? new List<int>();
+                ProgramUrls = programUrls ?? new List<string>();
                 TimeStamp = timeStamp;
             }
 
@@ -473,11 +442,16 @@ namespace DownloaderForMHR
         private const string WEB_SITE_NAME_MHR_IN_SOH = "明慧广播节目下载（希望之声提供）";
         private readonly List<string> WEB_SITE_NAMES_SUPPORTED = new List<string>() { WEB_SITE_NAME_MHR, WEB_SITE_NAME_MHR_IN_SOH };
         private readonly Dictionary<string, string> IDS_OF_MHR = new Dictionary<string, string>() {
-             {"duanbuoshouting", "短波收听" },
-             {"xiulianyuandi", "修炼园地" },
-             {"xinwenshishi", "新闻时事" },
-             {"yinyuexinshang", "音乐欣赏" },
+             {"xiulian", "修炼园地" },
+             {"xinwen", "新闻时事" },
+             {"yinyue", "音乐欣赏" },
+             {IDS_OF_MHR_FOR_JPBJB, RESOURCE_MHR_SECTION_JPBJB },
+             {"duanbo", "短波收听" },
         };
+        private readonly List<string> IDS_9PBJB = new List<string>() { "9ping", "jtdwh", "zjmd", "mgtz" };
+        private const string IDS_OF_MHR_FOR_JPBJB = "jiuping";
+        private const string RESOURCE_MHR_SECTION_JPBJB = "九评编辑部";
+        private readonly Dictionary<string, List<UrlItem>> jpbjbBookInfo = new Dictionary<string, List<UrlItem>>();
         private readonly List<string> EMPTY_STRING_LIST = new List<string>();
 
         private static string APP_PATH = Directory.GetCurrentDirectory();
@@ -492,7 +466,7 @@ namespace DownloaderForMHR
 
         WebSiteParseList? webSiteParseList;
         WebSite? currentWebSite;
-        private string oldTaskTarget = "";
+        //private string oldTaskTarget = "";
         DownloadHistory? downloadHistory;
         WebSiteDownloadHistory? webSiteDownloadHistory;
 
@@ -519,6 +493,9 @@ namespace DownloaderForMHR
 
         //20231123
         CancellationTokenSource cancellationToken = new CancellationTokenSource();
+
+        private string oldTaskTargetUrl = "";
+        private string lastTaskTargetUrl = "";
 
         #endregion
 
@@ -638,6 +615,7 @@ namespace DownloaderForMHR
                     SaveSettings(list);
                     return null;
                 }
+                lastTaskTargetUrl = list.LastUrlVisited ?? "";
                 if (removed > 0 || list.ProxyIndexSelected <= 0 || list.ProxyIndexSelected > list.Proxies.Count)
                 {
                     list.ProxyIndexSelected = 1;
@@ -704,7 +682,7 @@ namespace DownloaderForMHR
             //3.
             ParseProxy(webSiteParseList.Proxies[webSiteParseList.ProxyIndexSelected - 1], out string proxyHost, out int proxyPort);
             webSiteParseList.ProxyHost = proxyHost;
-            webSiteParseList.ProxyPort = proxyPort; 
+            webSiteParseList.ProxyPort = proxyPort;
             //4.
             proxyState.UseProxy = webSiteParseList.UseProxy;
             proxyState.IsProxyChanged = false;
@@ -745,25 +723,59 @@ namespace DownloaderForMHR
                 string REG_CATEGORY_ID = @"/showcategory/(\d+)/\d+.html";
                 MatchCollection matchCollection;
                 string categoryUrl = "", categoryId = "", categoryName = "";
+                //1.
+                Dictionary<string, string> dataSrcs = new Dictionary<string, string>();
+                foreach (var a in doc.DocumentNode.QuerySelectorAll("div[data-role='catsrc'] a"))
+                {
+                    string href = a.GetAttributeValue("href", "");
+                    if (!string.IsNullOrEmpty(href))
+                    {
+                        dataSrcs[a.InnerText] = href;
+                    }
+                }
+                //2.
                 foreach (string id in IDS_OF_MHR.Keys)
                 {
                     string sectionName = IDS_OF_MHR[id];
                     List<SiteCategory> siteCategories = new List<SiteCategory>();
                     Log($">> {sectionName}");
-                    doc.DocumentNode.SelectSingleNode($"//div[@id='{id}']/div[@class='categorylist']").Descendants("a").AsParallel().ToList().ForEach(ac =>
+                    doc.DocumentNode.QuerySelectorAll($"section[aria-labelledby='dir-h'] div[id='{id}'] li a").AsParallel().ToList().ForEach(ac =>
                     {
-                        categoryUrl = ac.GetAttributeValue("href", "");
+                        //categoryUrl = ac.GetAttributeValue("href", "");
+                        if (ac.GetAttributeValue("data-cat-name", null) != null)
+                        {
+                            string name = ac.GetAttributeValue("data-cat-name", "").Split('|')[0];
+                            if (dataSrcs[name] == null) return;
+                            categoryUrl = dataSrcs[name];
+                        }
+                        else
+                        {
+                            categoryUrl = ac.GetAttributeValue("href", "");
+                        }
                         categoryName = ac.InnerText;
-                        matchCollection = Regex.Matches(categoryUrl, REG_CATEGORY_ID);
-                        if (matchCollection.Count > 0)
+
+                        if (id == IDS_OF_MHR_FOR_JPBJB)
                         {
-                            categoryId = matchCollection[0].Groups[1].ToString();
+                            //string url = categoryUrl.Split("#")[0];
+                            siteCategories.Add(new SiteCategory(categoryName, "0", programUrls: new List<string>() { categoryUrl }));
+
                         }
-                        if (categoryUrl.Contains("/showcategory/") && !string.IsNullOrEmpty(categoryId))
+                        else
                         {
-                            Log($"   {categoryUrl}, {categoryName}, {categoryId}");
-                            siteCategories.Add(new SiteCategory(categoryName, categoryId));
+                            matchCollection = Regex.Matches(categoryUrl, REG_CATEGORY_ID);
+                            if (matchCollection.Count > 0)
+                            {
+                                categoryId = matchCollection[0].Groups[1].ToString();
+                            }
+                            if (categoryUrl.Contains("/showcategory/") && !string.IsNullOrEmpty(categoryId))
+                            {
+                                Log($"   {categoryUrl}, {categoryName}, {categoryId}");
+                                siteCategories.Add(new SiteCategory(categoryName, categoryId));
+                            }
                         }
+                        //Log($"-----{sectionName}----------");
+                        Log(siteCategories.ConvertAll(item => item.CategoryName).ToString());
+
                     });
                     siteSections.Add(new SiteSection(sectionName, siteCategories));
                 }
@@ -783,9 +795,10 @@ namespace DownloaderForMHR
             {
                 var doc = await FetchHtmlDocumentAsync(url);
                 if (doc == null) return -1;
-                var node1 = doc.QuerySelectorAll("#navigationbar a").ToList().Find(node => node.InnerText == "末页");
+                var nodeList = doc.QuerySelectorAll(".pager a").ToList();
+                var node1 = nodeList.Find(node => node.InnerText == "末页");
                 if (node1 == null)
-                    node1 = doc.QuerySelectorAll("#navigationbar a").ToList().Last();
+                    node1 = nodeList.Last();
                 var href = node1.GetAttributeValue("href", "");
                 if (int.TryParse(href.Substring(href.LastIndexOf("/") + 1).Replace(".html", ""), out int upperLimit))
                     return upperLimit;
@@ -799,6 +812,51 @@ namespace DownloaderForMHR
                 return 1;
             }
         }
+
+        private List<DownloadItem> FetchJpbjbMusicItemsInMHRadio(HtmlDocument doc, string book)
+        {
+            var downloadItems = new List<DownloadItem>();
+            try
+            {
+                if (doc == null) return downloadItems;
+                if (jpbjbBookInfo.Count == 0 || jpbjbBookInfo[book] == null || jpbjbBookInfo[book].Count == 0)
+                {
+                    jpbjbBookInfo.Clear();
+                    foreach (var id in IDS_9PBJB)
+                    {
+                        var category = doc.DocumentNode.QuerySelector($".book-main section[id='{id}'] .book__title")?.InnerText;
+                        if (string.IsNullOrEmpty(category))
+                        {
+                            continue;
+                        }
+                        List<UrlItem> list = doc.DocumentNode.QuerySelectorAll($".book-main section[id='{id}'] button").ToList()
+                            .ConvertAll(button => new UrlItem(button.GetAttributeValue("data-title", ""), button.GetAttributeValue("data-src", "")))
+                            .Where(item => !string.IsNullOrEmpty(item.Title) && !string.IsNullOrEmpty(item.Url)).ToList();
+                        if (list == null || list.Count == 0)
+                        {
+                            return downloadItems;
+                        }
+                        jpbjbBookInfo[category] = list;
+                    }
+                }
+                var books = jpbjbBookInfo[book];
+                if (books == null || books.Count == 0)
+                {
+                    throw new Exception($"获取“{book}”链接出错。");
+                }
+
+                int index = 0;
+                downloadItems = books.ConvertAll(item => new DownloadItem(index++, PatchFileExtension(item.Title), "", item.Url, true));
+                return downloadItems;
+            }
+            catch (Exception e)
+            {
+                Log($"FetchJpbjbMusicItemsInMHRadio: 出错，详情：{e.Message}");
+                MessageBoxError($"更新页序信息出错，详情：{e.Message}");
+                return downloadItems;
+            }
+        }
+
         private async Task<List<SiteSection>?> ParseSiteSectionsForMHRInSOH(string url)
         {
             try
@@ -872,6 +930,7 @@ namespace DownloaderForMHR
             {
                 if (webSiteParseList == null) return;
                 AdjustIndex(webSiteParseList, false);
+                webSiteParseList.LastUrlVisited = tbTaskTarget.Text.ToString();
                 string json = JsonConvert.SerializeObject(webSiteParseList, Formatting.Indented);
                 File.WriteAllText(SETTINGS_JSON_FILE, json);
                 //20220609 保存完成后修改回来,当然也可以用序列和反序列化一个新的实体webSiteParseList，而不改当前的
@@ -945,7 +1004,7 @@ namespace DownloaderForMHR
                 Log($"[E]SaveDownloadHistory: {e1.Message}");
             }
         }
-        
+
         private List<DownloadPackage> PrepareDownloadPackageData()//20240225 修改
         {
             var empty = new List<DownloadPackage>();
@@ -1187,28 +1246,32 @@ namespace DownloaderForMHR
             //Log($"RefreshPageValueForMultiplePage[1] >> {currentTime.Minute}.{currentTime.Second}.{currentTime.Millisecond}...");
             if (currentWebSite?.WebSiteName == WEB_SITE_NAME_MHR)//MHR
             {
-                //currentTime = DateTime.Now;
-                //Log($"RefreshPageValueForMultiplePage[2] >> {currentTime.Minute}.{currentTime.Second}.{currentTime.Millisecond}...");
-                var url = currentWebSite.ParseUrlModel.Replace("{1}", siteCategory.CategoryId).Replace("{2}", "1");
-                var upperLimit = await ParsePageValueUpperLimitForMHR(url);
-                if (upperLimit == -1)
+                var upperLimit = 1;
+                if (cmbSiteSection.SelectedItem.ToString() != RESOURCE_MHR_SECTION_JPBJB)
                 {
-                    dialog.CloseMe();
-                    return false;//20231109 获取失败
-                }
-                //await Task.Delay(2000);
-                //currentTime = DateTime.Now;
-                //Log($"RefreshPageValueForMultiplePage[3] >> {currentTime.Minute}.{currentTime.Second}.{currentTime.Millisecond}...");
-                if (upperLimit > siteCategory.UpperLimit)
-                {
-                    //if (!int.TryParse(cmbPageValue.SelectedItem.ToString(), out int currentPageValue))
-                    //int    currentPageValue = GetCurrentPageValueIndex();
-                    siteCategory.UpperLimit = upperLimit;
-                    siteCategory.TimeStamp = DateTimeOffset.Now.ToUnixTimeSeconds();
-                }
-                else
-                {
-                    siteCategory.TimeStamp = 0;//20220625
+                    //currentTime = DateTime.Now;
+                    //Log($"RefreshPageValueForMultiplePage[2] >> {currentTime.Minute}.{currentTime.Second}.{currentTime.Millisecond}...");
+                    var url = currentWebSite.ParseUrlModel.Replace("{1}", siteCategory.CategoryId).Replace("{2}", "1");
+                    upperLimit = await ParsePageValueUpperLimitForMHR(url);
+                    if (upperLimit == -1)
+                    {
+                        dialog.CloseMe();
+                        return false;//20231109 获取失败
+                    }
+                    //await Task.Delay(2000);
+                    //currentTime = DateTime.Now;
+                    //Log($"RefreshPageValueForMultiplePage[3] >> {currentTime.Minute}.{currentTime.Second}.{currentTime.Millisecond}...");
+                    if (upperLimit > siteCategory.UpperLimit)
+                    {
+                        //if (!int.TryParse(cmbPageValue.SelectedItem.ToString(), out int currentPageValue))
+                        //int    currentPageValue = GetCurrentPageValueIndex();
+                        siteCategory.UpperLimit = upperLimit;
+                        siteCategory.TimeStamp = DateTimeOffset.Now.ToUnixTimeSeconds();
+                    }
+                    else
+                    {
+                        siteCategory.TimeStamp = 0;//20220625
+                    }
                 }
                 cmbPageValue.Items.Clear();
                 for (int i = siteCategory.LowerLimit; i <= upperLimit; i++)
@@ -1437,6 +1500,7 @@ namespace DownloaderForMHR
             if (!CheckTbWebUrl(url)) return;
             //4.检查当前完成状态
             var list = CheckDownloadUrlState(url);
+            oldTaskTargetUrl = url;
             //4.1 [1]获取完成，不需要从新获取
             if (list == null) return;
             CtrolWidgetsOnTask(AppTask.TASK_FETCH_DOWNLOAD_URL, true);
@@ -1479,10 +1543,26 @@ namespace DownloaderForMHR
                 CtrolWidgetsOnTask(AppTask.TASK_FETCH_DOWNLOAD_URL, false, "未能获取到有效的下载链接。");
                 return;
             }
-            //2.获取连接
-            //2.1
-            //2.2 Step1 获取跳转链接
-            List<DownloadItem> downloadItems = FetchIntermediateLink(doc, currentWebSite.ParseSelector.SelectorForTitle, currentWebSite.ParseSelector.SelectorForUrl1);
+            //2、处理九评编辑部这个特殊情况
+            List<DownloadItem> downloadItems;
+            if (cmbSiteSection.SelectedItem.ToString() == RESOURCE_MHR_SECTION_JPBJB)
+            {
+                var book = cmbSiteCategory.SelectedItem.ToString();
+                downloadItems = FetchJpbjbMusicItemsInMHRadio(doc, book);
+                if (downloadItems.Count == 0)
+                {
+                    CtrolWidgetsOnTask(AppTask.TASK_FETCH_DOWNLOAD_URL, false, "未能获取到有效的下载链接。");
+                    return;
+                }
+                downloadItems.ForEach(item => downloadItemList.Add(item));
+                taskProgress.TaskProgress = 100;
+                CtrolWidgetsOnTask(AppTask.TASK_FETCH_DOWNLOAD_URL, false);
+                return;
+            }
+
+            //3.获取连接
+            //2.1 Step1 获取跳转链接            
+            downloadItems = FetchIntermediateLink(doc);
             if (downloadItems.Count == 0)
             {
                 CtrolWidgetsOnTask(AppTask.TASK_FETCH_DOWNLOAD_URL, false, "未能获取到有效的下载链接。");
@@ -1516,7 +1596,7 @@ namespace DownloaderForMHR
             //2.获取连接
             //2.1
             //2.2 获取下载链接
-            List<DownloadItem>? downloadItems = FetchDownloadLinkForMHRInSOH(doc, currentWebSite.ParseSelector.SelectorForTitle, currentWebSite.ParseSelector.SelectorForUrl1);
+            List<DownloadItem>? downloadItems = FetchDownloadLinkForMHRInSOH(doc, "INNER_TEXT", "p");
             if (downloadItems == null || downloadItems.Count == 0)
             {
                 CtrolWidgetsOnTask(AppTask.TASK_FETCH_DOWNLOAD_URL, false, "未能获取到有效的下载链接。");
@@ -1582,40 +1662,48 @@ namespace DownloaderForMHR
         private List<DownloadItem>? CheckDownloadUrlState(string url)
         {
             List<DownloadItem> items = new List<DownloadItem>();
-            //1.20220619 检查是否是新的，新的连接或文件，则清空旧数据，就从新下载
-            var isNewWebUrl = !string.IsNullOrEmpty(oldTaskTarget) && oldTaskTarget != url;
-            if (isNewWebUrl)
+
+            //1.列表没有数据
+            if (downloadItemList.Count == 0) return items;
+            //2.列表有数据……
+            var isNewWebUrl = oldTaskTargetUrl != url;
+            var isAllDownloadUrlFetched = IsAllDownloadUrlFetched();
+            //2.1 运行开始的状态处理
+            if (string.IsNullOrEmpty(oldTaskTargetUrl) && lastTaskTargetUrl == tbTaskTarget.Text.ToString() && isAllDownloadUrlFetched)
             {
-                oldTaskTarget = url;
-                downloadItemList.Clear();
-                return items;
+                MessageBoxInformation("已经完成当前网页链接的下载列表，不需要再次获取了。");
+                return null;
             }
-            //2.检查列表为空的状态
-            if (downloadItemList.Count == 0)
-                return items;
-            //3.当前的连接或文件没有变化，检查其状态，决定下载情况
-            bool isAllFetced = IsAllFilesDownloaded();//20240222 IsAllDownloadUrlFetched();
-            if (isAllFetced)
+            //2.2 旧url
+            if (!isNewWebUrl)
             {
-                if (MessageBoxQuestion("下载列表不为空，且已经成功获取下载链接。如果继续则会清空列表，从新获取下载列表。继续请按“确定”按钮"))
+                //下载链接都有了，不做处理
+                if (isAllDownloadUrlFetched)
                 {
-                    return items;
-                }
-                else
-                {
+                    MessageBoxInformation("已经完成当前网页链接的下载列表，不需要再次获取了。");
                     return null;
                 }
+                else//下载链接不全，获取未完成的下载链接
+                {
+                    var unfinishedDownloadLinks = downloadItemList.Where(item => string.IsNullOrEmpty(item.downloadUrl)).ToList();
+                    if (unfinishedDownloadLinks.Any(item => string.IsNullOrEmpty(item.intermediateUrl)))
+                    {
+                        return items;//其中任一一项存在 intermediateUrl 无效的情况，就得重新获取
+                    }
+                    else
+                    {
+                        return unfinishedDownloadLinks;
+                    }
+                }
             }
-            //3.【20220612】 中间连接需要考虑，但是只要剔除了【 有标题 而 无中间连接 ==> 这样的情况几乎不存在】 的Item
-            var unfinishedDownloadLinks = downloadItemList.Where(item => string.IsNullOrEmpty(item.downloadUrl)).ToList();
-            if (unfinishedDownloadLinks.Any(item => string.IsNullOrEmpty(item.intermediateUrl)))
+            //2.3 新url
+            if (MessageBoxQuestion("下载列表不为空，如果继续则会清空列表，从新获取下载列表。继续请按“确定”按钮"))
             {
-                return items;//其中任一一项存在 intermediateUrl 无效的情况，就得重新获取
+                downloadItemList.Clear();
+                RemoveCurrentWebSiteDownloadHistoryAndSave();
+                return items;
             }
-            else
-            {
-                return unfinishedDownloadLinks;
-            }
+            return null;
         }
         /// <summary>
         /// 1、null，表示取消此次任务，不執行任務；
@@ -1662,17 +1750,18 @@ namespace DownloaderForMHR
             }
         }
 
-        private List<DownloadItem> FetchIntermediateLink(HtmlDocument doc, string titleSelector, string urlSelector)
+        private List<DownloadItem> FetchIntermediateLink(HtmlDocument doc)
         {
             int id = 0;
             string intermediateUrl, fileName;
-            return doc.QuerySelectorAll(urlSelector).ToList().ConvertAll(node =>
+            return doc.QuerySelectorAll(".cat-list button").ToList().ConvertAll(node =>
             {
-                intermediateUrl = node.GetAttributeValue("href", "");
-                fileName = titleSelector == "INNER_TEXT" ? node.InnerText : node.QuerySelector(titleSelector).InnerText;
+                intermediateUrl = node.GetAttributeValue("data-href", "");
+                fileName = node.GetAttributeValue("data-title", "");
                 fileName = PatchTitle(fileName);
                 return new DownloadItem(id++, PatchFileExtension(fileName), intermediateUrl, "", true);
             });
+
         }
 
         private List<DownloadItem>? FetchDownloadLinkForMHRInSOH(HtmlDocument doc, string titleSelector, string urlSelector)
@@ -1712,13 +1801,15 @@ namespace DownloaderForMHR
         private List<String> ParseDownloadUrlsFromDocumentWithTwoSteps(HtmlDocument doc)
         {
             List<string> list = new List<string>();
-            string selector = GetParseUrlSelector(true);
-            if (string.IsNullOrEmpty(selector))
+            var program = doc.DocumentNode.QuerySelector(".head-band--program");
+            if (program != null)//新版 大概2026.10月
             {
-                MessageBoxErrorWithoutResultOnUI("“下载链接”选择器是空的！");
-                return list;
+                list.Add(program.QuerySelector(".head-band__action button").GetAttributeValue("data-src", ""));
             }
-            doc.QuerySelectorAll(selector).ToList().ForEach(node => list.Add(node.GetAttributeValue("href", "")));
+            else//旧版
+            {
+                doc.QuerySelectorAll("#articlefile a").ToList().ForEach(node => list.Add(node.GetAttributeValue("href", "")));
+            }
             foreach (string url in list)
             {
                 Log(url);
@@ -1733,24 +1824,8 @@ namespace DownloaderForMHR
                 MessageBoxError("[E0]: 参数出错！");
                 return fileName;
             }
-            if (fileName.ToLower().EndsWith(currentWebSite.ParseSelector.FileExtension.ToLower())) return fileName;
-            return fileName + currentWebSite.ParseSelector.FileExtension;
-        }
-
-        private string GetParseUrlSelector(bool forDownloadUrl)//SelectorForUrl1 >>> intermediateUrl => SelectorForUrl2 >>> downloadUrl
-        {
-            if (currentWebSite == null)
-            {
-                return "";
-            }
-            if (currentWebSite.ParseSelector.ParseByTwoSteps)
-            {
-                return forDownloadUrl ? currentWebSite.ParseSelector.SelectorForUrl2 : currentWebSite.ParseSelector.SelectorForUrl1;
-            }
-            else
-            {
-                return currentWebSite.ParseSelector.SelectorForUrl1;
-            }
+            if (fileName.ToLower().EndsWith(".mp3")) return fileName;
+            return fileName + ".mp3";
         }
 
         private void CheckCheckedState()
@@ -1864,13 +1939,7 @@ namespace DownloaderForMHR
         private bool IsUrlMatchRule(string url)
         {
             if (currentWebSite == null) return false;
-            if (!string.IsNullOrEmpty(currentWebSite.ParseSelector.FileNameKeywordExclude) && url.Contains(currentWebSite.ParseSelector.FileNameKeywordExclude))
-                return false;
-            if (!string.IsNullOrEmpty(currentWebSite.ParseSelector.FileNameKeywordInclude) && !url.Contains(currentWebSite.ParseSelector.FileNameKeywordInclude))
-                return false;
-            if (!string.IsNullOrEmpty(currentWebSite.ParseSelector.FileExtension) && !url.EndsWith(currentWebSite.ParseSelector.FileExtension))
-                return false;
-            return true;
+            return url.EndsWith(".mp3");
         }
 
         #endregion
@@ -2161,32 +2230,7 @@ namespace DownloaderForMHR
                 MessageBoxError("当前网站信息不存在！");
                 return false;
             }
-            if (currentWebSite.ParseSelector == null)
-            {
-                EnableWidgesOnParseSelectorChanged(false);
-                MessageBoxError("当前网站解析器不存在！");
-                return false;
-            }
-            if (!IsParseSelectorValid(currentWebSite.ParseSelector))
-            {
-                EnableWidgesOnParseSelectorChanged(false);
-                MessageBoxError("当前网站没有有效的解析器！");
-                return false;
-            }
             EnableWidgesOnParseSelectorChanged(true);
-            return true;
-        }
-
-        private bool IsParseSelectorValid(ParseSelector selector)
-        {
-            if (currentWebSite == null) return false;
-            if (string.IsNullOrWhiteSpace(selector.SelectorName) || string.IsNullOrWhiteSpace(selector.SelectorForTitle)
-                            || string.IsNullOrWhiteSpace(selector.SelectorForUrl1) || string.IsNullOrWhiteSpace(selector.FileExtension))
-                return false;
-            if (selector.ParseByTwoSteps && string.IsNullOrWhiteSpace(selector.SelectorForUrl2))
-                return false;
-            if (selector.ParseQuality && string.IsNullOrWhiteSpace(selector.SelectorForQuality))
-                return false;
             return true;
         }
 
@@ -2515,11 +2559,17 @@ namespace DownloaderForMHR
                 tbTaskTarget.Text = "";
                 return;
             }
-            var siteCategory = currentWebSite.SiteSections[cmbSiteSection.SelectedIndex].SiteCategories[cmbSiteCategory.SelectedIndex];
-            var id = siteCategory.CategoryId;
-            string url = currentWebSite.ParseUrlModel.Replace("{1}", id).Replace("{2}", cmbPageValue.SelectedItem.ToString());
-            tbTaskTarget.Text = url;
-
+            if (cmbSiteSection.SelectedItem.ToString() == RESOURCE_MHR_SECTION_JPBJB)
+            {
+                tbTaskTarget.Text = currentWebSite.WebSiteUrl + currentWebSite.SiteSections.Find(item => item.SectionName == "九评编辑部")?.SiteCategories[cmbSiteCategory.SelectedIndex].ProgramUrls[0];
+            }
+            else
+            {
+                var siteCategory = currentWebSite.SiteSections[cmbSiteSection.SelectedIndex].SiteCategories[cmbSiteCategory.SelectedIndex];
+                var id = siteCategory.CategoryId;
+                string url = currentWebSite.ParseUrlModel.Replace("{1}", id).Replace("{2}", cmbPageValue.SelectedItem.ToString());
+                tbTaskTarget.Text = url;
+            }
             InitWebSiteDownloadHistory();
         }
 
@@ -2611,7 +2661,7 @@ namespace DownloaderForMHR
         {
             if (webSiteParseList == null) return;
             webSiteParseList.ThreadNum = (int)(cmbThreadNum.SelectedItem);
-            SaveSettings(webSiteParseList); 
+            SaveSettings(webSiteParseList);
         }
 
         private void btnLvItemPause_Click(object sender, RoutedEventArgs e)
@@ -2626,7 +2676,7 @@ namespace DownloaderForMHR
             if (webSiteParseList == null) return;
             bool isChecked = ckbUseProxy.IsChecked ?? false;
             webSiteParseList.UseProxy = isChecked;
-            SaveSettings(webSiteParseList) ;
+            SaveSettings(webSiteParseList);
             SpProxy.Background = isChecked ? null : Brushes.Red;
             ckbUseProxy.Foreground = isChecked ? Brushes.Black : Brushes.White;
         }
@@ -2651,18 +2701,6 @@ namespace DownloaderForMHR
         #region
         private void btnFetchDownloadLinks_Click(object sender, RoutedEventArgs e)
         {
-            if (downloadItemList.Count > 0 && downloadItemList.Any(item => !item.downloadResult))//[20260703]item.downloadService != null
-            {
-                if (MessageBoxQuestion("下载列表不为空且有尚未完成的下载任务，若继续，则会取消未完成的下载任务并清空下载列表。继续，请按确认按钮；取消，请按取消按钮。"))
-                {
-                    downloadItemList.Clear();
-                    RemoveCurrentWebSiteDownloadHistoryAndSave();
-                }
-                else
-                {
-                    return;
-                }
-            }
             FecthDownloadUrls();
         }
 

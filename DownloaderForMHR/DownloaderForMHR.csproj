@@ -7,8 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <ApplicationIcon>downoader_mhr.ico</ApplicationIcon>
-    <AssemblyVersion>1.7.2026.0704</AssemblyVersion>
-    <FileVersion>1.7.2026.0704</FileVersion>
+    <AssemblyVersion>1.8.2026.1218</AssemblyVersion>
+    <FileVersion>1.8.2026.1218</FileVersion>
     <Product>$(AssemblyName)</Product>
     <Title></Title>
     <PackageId>$(AssemblyName)</PackageId>
